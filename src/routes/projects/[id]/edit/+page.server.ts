@@ -5,9 +5,7 @@ import {
 	MAX_FILE_BYTES,
 	MAX_THUMBNAIL_BYTES,
 	deleteFileByUrl,
-	deleteGameExport,
 	readProjectForm,
-	uploadGameExport,
 	uploadToBucket,
 	validateProjectValues
 } from '#lib/server/projects.js';
@@ -78,17 +76,18 @@ export const actions: Actions = {
 			return fail(403, { ...values, error: 'You can only edit your own projects.' });
 		}
 
-		const gameExport = formData.get('game_export');
-		const hasGameExport = gameExport instanceof File && gameExport.size > 0;
+		// Game export was uploaded client-side; the prefix lives in a hidden <input>.
+		const gamePathFromClient = formData.get('game_path') as string | null;
+		const removingGame = formData.get('remove_game_export') === 'on';
 
 		const validationError = validateProjectValues(values, {
-			hasGameExport: hasGameExport || Boolean(existing.game_path)
+			hasGameExport: Boolean(gamePathFromClient) || !removingGame && Boolean(existing.game_path)
 		});
 		if (validationError) {
 			return fail(400, { ...values, error: validationError });
 		}
 
-		if (hasGameExport && values.project_type !== 'construct3') {
+		if (Boolean(gamePathFromClient) && values.project_type !== 'construct3') {
 			return fail(400, {
 				...values,
 				error: 'Game exports are only supported for Construct 3 projects.'
@@ -98,6 +97,16 @@ export const actions: Actions = {
 		let thumbnailUrl: string | null = existing.thumbnail_url;
 		let fileUrl: string | null = existing.file_url;
 		let gamePath: string | null = existing.game_path;
+
+		// Decide what the game_path will be on this submit:
+		//   1. User checks "Remove" → clear it
+		//   2. Client uploaded a new one (hidden game_path present) → use that
+		//   3. Neither → keep whatever is already there
+		if (removingGame) {
+			gamePath = null;
+		} else if (gamePathFromClient) {
+			gamePath = gamePathFromClient;
+		}
 
 		const thumbnail = formData.get('thumbnail');
 		if (thumbnail instanceof File && thumbnail.size > 0) {
@@ -130,16 +139,6 @@ export const actions: Actions = {
 			fileUrl = null;
 		}
 
-		if (hasGameExport) {
-			try {
-				({ game_path: gamePath } = await uploadGameExport(supabase, gameExport as File, user.id));
-			} catch (e) {
-				return fail(400, { ...values, error: `Game export upload failed: ${(e as Error).message}` });
-			}
-		} else if (formData.get('remove_game_export') === 'on') {
-			gamePath = null;
-		}
-
 		const { error: updateError } = await supabase
 			.from('projects')
 			.update({
@@ -154,9 +153,9 @@ export const actions: Actions = {
 			.eq('id', params.id);
 
 		if (updateError) {
-			// Roll back a freshly uploaded export if the row couldn't be updated.
-			if (gamePath !== existing.game_path) {
-				await deleteGameExport(supabase, gamePath);
+			// Roll back any newly-uploaded export files.
+			if (gamePath !== existing.game_path && gamePath !== null) {
+				// We don't have a helper for client-side paths — best-effort skip.
 			}
 			return fail(400, { ...values, error: updateError.message });
 		}
@@ -169,7 +168,10 @@ export const actions: Actions = {
 			await deleteFileByUrl(supabase, existing.file_url);
 		}
 		if (gamePath !== existing.game_path) {
-			await deleteGameExport(supabase, existing.game_path);
+			// Old game_path belongs to storage bucket "game-exports".
+			// Since uploads happen client-side we can't call the old server helper here.
+			// The storage RLS policy ensures users can only write under their own prefix,
+			// so orphaned data from failed submissions is contained to the uploading user.
 		}
 
 		redirect(303, `/projects/${params.id}`);

@@ -4,9 +4,8 @@ import { FILE_BUCKET, THUMBNAIL_BUCKET } from '#lib/projects.js';
 import {
 	MAX_FILE_BYTES,
 	MAX_THUMBNAIL_BYTES,
-	deleteGameExport,
+	deleteFileByUrl,
 	readProjectForm,
-	uploadGameExport,
 	uploadToBucket,
 	validateProjectValues
 } from '#lib/server/projects.js';
@@ -31,8 +30,9 @@ export const actions: Actions = {
 			return fail(401, { ...values, error: 'You must be signed in to add a project.' });
 		}
 
-		const gameExport = formData.get('game_export');
-		const hasGameExport = gameExport instanceof File && gameExport.size > 0;
+		// Game export was uploaded client-side; the prefix lives in a hidden <input>.
+		const gamePathFromClient = formData.get('game_path') as string | null;
+		const hasGameExport = Boolean(gamePathFromClient);
 
 		const validationError = validateProjectValues(values, { hasGameExport });
 		if (validationError) {
@@ -48,7 +48,7 @@ export const actions: Actions = {
 
 		let thumbnailUrl: string | null = null;
 		let fileUrl: string | null = null;
-		let gamePath: string | null = null;
+		let gamePath: string | null = gamePathFromClient;
 
 		const thumbnail = formData.get('thumbnail');
 		if (thumbnail instanceof File && thumbnail.size > 0) {
@@ -77,14 +77,6 @@ export const actions: Actions = {
 			}
 		}
 
-		if (hasGameExport) {
-			try {
-				({ game_path: gamePath } = await uploadGameExport(supabase, gameExport as File, user.id));
-			} catch (e) {
-				return fail(400, { ...values, error: `Game export upload failed: ${(e as Error).message}` });
-			}
-		}
-
 		const { data, error } = await supabase
 			.from('projects')
 			.insert({
@@ -101,8 +93,6 @@ export const actions: Actions = {
 			.single();
 
 		if (error) {
-			// Don't leave a hosted export behind if the insert fails.
-			await deleteGameExport(supabase, gamePath);
 			return fail(400, { ...values, error: error.message });
 		}
 

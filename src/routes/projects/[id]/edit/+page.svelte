@@ -2,84 +2,38 @@
 	import { untrack } from 'svelte';
 	import type { PageProps } from './$types';
 	import { PROJECT_TYPES, projectTypeLabel } from '#lib/projects.js';
+	import { uploadGameExportDirect, type UploadProgress } from '#lib/client/gameUpload.js';
 
 	let { data, form }: PageProps = $props();
 
 	const project = $derived(data.project);
 	let submitting = $state(false);
-	let gameUploadProgress = $state(0); // 0–100
 	let projectType = $state(untrack(() => form?.project_type ?? project.project_type));
 
-	async function handleSubmit(event: SubmitEvent) {
-		const hasGameExport = (() => {
-			const input = document.getElementById('game_export') as HTMLInputElement;
-			return !!input?.files?.[0];
-		})();
+	// Game export state — carries result from browser to server via hidden <input>
+	let gamePathValue = $state<string | null>(null);
+	let gameUploading = $state(false);
+	let gameUploadInfo = $state<UploadProgress | null>(null);
 
-		if (hasGameExport) {
-			event.preventDefault();
-			await submitWithProgress();
+	async function handleGameChange(event: Event) {
+		const target = event.target as HTMLInputElement;
+		const file = target.files?.[0];
+		if (!file) return;
+
+		gameUploading = true;
+		gameUploadInfo = null;
+		gamePathValue = null;
+
+		try {
+			const result = await uploadGameExportDirect(file, '', (p) => {
+				gameUploadInfo = p;
+			});
+			gamePathValue = result.game_path;
+		} catch (e) {
+			alert((e as Error).message);
+		} finally {
+			gameUploading = false;
 		}
-	}
-
-	function submitWithProgress(): Promise<void> {
-		return new Promise((resolve, reject) => {
-			const form = document.getElementById('edit-form') as HTMLFormElement;
-			if (!form) return resolve();
-
-			const formData = new FormData(form);
-			const xhr = new XMLHttpRequest();
-			xhr.open('POST', form.action || location.pathname);
-
-			xhr.upload.onprogress = (e) => {
-				if (e.lengthComputable) {
-					gameUploadProgress = Math.round((e.loaded / e.total) * 100);
-				}
-			};
-
-			xhr.onload = () => {
-				gameUploadProgress = 0;
-				submitting = false;
-				// SvelteKit returns a redirected response — follow it.
-				const redirectUrl = xhr.getResponseHeader('Location');
-				if (redirectUrl) {
-					location.href = redirectUrl;
-				} else if (xhr.status >= 400) {
-					// Render errors via JSON payload.
-					try {
-						const body = JSON.parse(xhr.responseText);
-						if (body.error) {
-							// Re-populate the form with validation errors.
-							form.querySelector('[name=name]')!.value = body.name ?? '';
-							form.querySelector('[name=description]')!.value = body.description ?? '';
-							form.querySelector('[name=link]')!.value = body.link ?? '';
-							form.querySelector('[name=project_type]')!.value = body.project_type ?? 'construct3';
-							projectType = body.project_type ?? 'construct3';
-							let errorEl = form.querySelector('.error-display');
-							if (!errorEl) {
-								errorEl = document.createElement('div');
-								errorEl.className = 'alert alert-error error-display';
-								form.insertBefore(errorEl, form.querySelector('.two-up'));
-							}
-							errorEl.textContent = body.error;
-						}
-					} catch {
-						reject(new Error(`Upload failed (${xhr.status})`));
-					}
-				} else {
-					location.reload();
-				}
-			};
-
-			xhr.onerror = () => {
-				gameUploadProgress = 0;
-				submitting = false;
-				reject(new Error('Network error.'));
-			};
-
-			submitting = true;
-			xhr.send(formData);
-		});
 	}
 
 	function confirmDelete(event: SubmitEvent) {
@@ -111,11 +65,16 @@
 	{/if}
 
 	<form
-		id="edit-form"
 		class="card card-pad"
 		method="POST"
 		enctype="multipart/form-data"
-		onsubmit={handleSubmit}
+		use:enhance={() => {
+			submitting = true;
+			return async ({ update }) => {
+				await update();
+				submitting = false;
+			};
+		}}
 	>
 		<div class="field">
 			<label for="name">Project name</label>
@@ -157,7 +116,7 @@
 				<label for="game_export">
 					Game export <span class="muted">— .zip, optional</span>
 				</label>
-				{#if project.game_path}
+				{#if project.game_path && !form?.error}
 					<div class="current">
 						<span class="badge">Hosted export</span>
 						<a
@@ -173,20 +132,32 @@
 						</label>
 					</div>
 				{/if}
-				<input id="game_export" name="game_export" type="file" accept=".zip,application/zip" />
+				<input
+					id="game_export"
+					name="game_export"
+					type="file"
+					accept=".zip,application/zip"
+					onchange={handleGameChange}
+				/>
 				<span class="hint">
-					{project.game_path
-						? 'Upload a new .zip to replace the hosted game.'
-						: 'Zip the contents of the Construct 3 HTML5 export (with index.html at the top level) and upload it here.'}
+					{project.game_path && !form?.error
+						? 'Select a new .zip to replace the hosted game.'
+						: 'Zip the contents of the Construct 3 HTML5 export (with index.html at the top level) and select it here.'}
 				</span>
-				{#if gameUploadProgress > 0 && gameUploadProgress < 100}
+
+				{#if gameUploading || gameUploadInfo}
 					<div class="progress-bar">
-						<div class="progress-fill" style="width: {gameUploadProgress}%"></div>
-						<span class="progress-label">{gameUploadProgress}%</span>
+						<div class="progress-fill" style="width: {(gameUploadInfo?.current ?? 0) / (gameUploadInfo?.total ?? 1) * 100}%"></div>
+						<span class="progress-label">
+							{gameUploadInfo ? `${gameUploadInfo.current}/${gameUploadInfo.total}` : 'Extracting…'}
+						</span>
 					</div>
 				{/if}
 			</div>
 		{/if}
+
+		<!-- Carries the Supabase Storage prefix to the server so the server can store it on the row. -->
+		<input type="hidden" name="game_path" value={gamePathValue} />
 
 		<div class="two-up">
 			<div class="field">
@@ -222,9 +193,9 @@
 
 		<div class="submit-row">
 			<a class="btn btn-ghost" href={`/projects/${project.id}`}>Cancel</a>
-			<button class="btn" type="submit" disabled={submitting} aria-busy={submitting}>
+			<button class="btn" type="submit" disabled={submitting || gameUploading} aria-busy={submitting || gameUploading}>
 				{#if submitting}<span class="spinner" aria-hidden="true"></span>{/if}
-				{submitting ? 'Uploading…' : 'Save changes'}
+				{submitting ? 'Saving…' : 'Save changes'}
 			</button>
 		</div>
 	</form>
