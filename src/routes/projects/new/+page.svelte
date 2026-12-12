@@ -1,13 +1,82 @@
-<script lang="ts">
-	import { enhance } from '$app/forms';
-	import { untrack } from 'svelte';
-	import type { PageProps } from './$types';
-	import { PROJECT_TYPES } from '#lib/projects.js';
+	<script lang="ts">
+		import { untrack } from 'svelte';
+		import type { PageProps } from './$types';
+		import { PROJECT_TYPES } from '#lib/projects.js';
 
-	let { form }: PageProps = $props();
-	let submitting = $state(false);
-	let projectType = $state(untrack(() => form?.project_type ?? 'scratch'));
-</script>
+		let { form }: PageProps = $props();
+		let submitting = $state(false);
+		let gameUploadProgress = $state(0); // 0–100
+		let projectType = $state(untrack(() => form?.project_type ?? 'scratch'));
+
+		async function handleSubmit(event: SubmitEvent) {
+			const hasGameExport = (() => {
+				const input = document.getElementById('game_export') as HTMLInputElement;
+				return !!input?.files?.[0];
+			})();
+
+			if (hasGameExport) {
+				event.preventDefault();
+				await submitWithProgress();
+			}
+		}
+
+		function submitWithProgress(): Promise<void> {
+			return new Promise((resolve, reject) => {
+				const form = document.getElementById('new-form') as HTMLFormElement;
+				if (!form) return resolve();
+
+				const formData = new FormData(form);
+				const xhr = new XMLHttpRequest();
+				xhr.open('POST', form.action || location.pathname);
+
+				xhr.upload.onprogress = (e) => {
+					if (e.lengthComputable) {
+						gameUploadProgress = Math.round((e.loaded / e.total) * 100);
+					}
+				};
+
+				xhr.onload = () => {
+					gameUploadProgress = 0;
+					submitting = false;
+					const redirectUrl = xhr.getResponseHeader('Location');
+					if (redirectUrl) {
+						location.href = redirectUrl;
+					} else if (xhr.status >= 400) {
+						try {
+							const body = JSON.parse(xhr.responseText);
+							if (body.error) {
+								form.querySelector('[name=name]')!.value = body.name ?? '';
+								form.querySelector('[name=description]')!.value = body.description ?? '';
+								form.querySelector('[name=link]')!.value = body.link ?? '';
+								form.querySelector('[name=project_type]')!.value = body.project_type ?? 'construct3';
+								projectType = body.project_type ?? 'construct3';
+								let errorEl = form.querySelector('.error-display');
+								if (!errorEl) {
+									errorEl = document.createElement('div');
+									errorEl.className = 'alert alert-error error-display';
+									form.insertBefore(errorEl, form.querySelector('.two-up'));
+								}
+								errorEl.textContent = body.error;
+							}
+						} catch {
+							reject(new Error(`Upload failed (${xhr.status})`));
+						}
+					} else {
+						location.reload();
+					}
+				};
+
+				xhr.onerror = () => {
+					gameUploadProgress = 0;
+					submitting = false;
+					reject(new Error('Network error.'));
+				};
+
+				submitting = true;
+				xhr.send(formData);
+			});
+		}
+	</script>
 
 <svelte:head>
 	<title>New project · Showcase</title>
@@ -25,16 +94,11 @@
 	{/if}
 
 	<form
+		id="new-form"
 		class="card card-pad"
 		method="POST"
 		enctype="multipart/form-data"
-		use:enhance={() => {
-			submitting = true;
-			return async ({ update }) => {
-				await update();
-				submitting = false;
-			};
-		}}
+		onsubmit={handleSubmit}
 	>
 		<div class="field">
 			<label for="name">Project name</label>
@@ -88,6 +152,12 @@
 					exported folder (you should see <code>index.html</code> at the top level) and upload it here
 					— we'll host it so the game plays right on this page.
 				</span>
+				{#if gameUploadProgress > 0 && gameUploadProgress < 100}
+					<div class="progress-bar">
+						<div class="progress-fill" style="width: {gameUploadProgress}%"></div>
+						<span class="progress-label">{gameUploadProgress}%</span>
+					</div>
+				{/if}
 			</div>
 		{/if}
 
@@ -107,7 +177,7 @@
 			<a class="btn btn-ghost" href="/">Cancel</a>
 			<button class="btn" type="submit" disabled={submitting} aria-busy={submitting}>
 				{#if submitting}<span class="spinner" aria-hidden="true"></span>{/if}
-				{submitting ? 'Creating…' : 'Create project'}
+				{submitting ? 'Uploading…' : 'Create project'}
 			</button>
 		</div>
 	</form>
@@ -149,5 +219,31 @@
 		justify-content: flex-end;
 		gap: 0.6rem;
 		margin-top: 0.5rem;
+	}
+
+	/* ---------------------------------------------------------------
+	   Upload progress bar
+	--------------------------------------------------------------- */
+	.progress-bar {
+		position: relative;
+		height: 8px;
+		background: var(--border);
+		border-radius: var(--radius-sm);
+		overflow: hidden;
+		margin-top: 0.75rem;
+	}
+
+	.progress-fill {
+		height: 100%;
+		background: var(--primary-deep);
+		transition: width 0.25s ease;
+	}
+
+	.progress-label {
+		position: absolute;
+		inset-inline-end: 0.5rem;
+		top: -1.25rem;
+		font-size: 0.8rem;
+		color: var(--text-muted);
 	}
 </style>

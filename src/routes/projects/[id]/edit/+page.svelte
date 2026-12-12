@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { enhance } from '$app/forms';
 	import { untrack } from 'svelte';
 	import type { PageProps } from './$types';
 	import { PROJECT_TYPES, projectTypeLabel } from '#lib/projects.js';
@@ -8,7 +7,80 @@
 
 	const project = $derived(data.project);
 	let submitting = $state(false);
+	let gameUploadProgress = $state(0); // 0–100
 	let projectType = $state(untrack(() => form?.project_type ?? project.project_type));
+
+	async function handleSubmit(event: SubmitEvent) {
+		const hasGameExport = (() => {
+			const input = document.getElementById('game_export') as HTMLInputElement;
+			return !!input?.files?.[0];
+		})();
+
+		if (hasGameExport) {
+			event.preventDefault();
+			await submitWithProgress();
+		}
+	}
+
+	function submitWithProgress(): Promise<void> {
+		return new Promise((resolve, reject) => {
+			const form = document.getElementById('edit-form') as HTMLFormElement;
+			if (!form) return resolve();
+
+			const formData = new FormData(form);
+			const xhr = new XMLHttpRequest();
+			xhr.open('POST', form.action || location.pathname);
+
+			xhr.upload.onprogress = (e) => {
+				if (e.lengthComputable) {
+					gameUploadProgress = Math.round((e.loaded / e.total) * 100);
+				}
+			};
+
+			xhr.onload = () => {
+				gameUploadProgress = 0;
+				submitting = false;
+				// SvelteKit returns a redirected response — follow it.
+				const redirectUrl = xhr.getResponseHeader('Location');
+				if (redirectUrl) {
+					location.href = redirectUrl;
+				} else if (xhr.status >= 400) {
+					// Render errors via JSON payload.
+					try {
+						const body = JSON.parse(xhr.responseText);
+						if (body.error) {
+							// Re-populate the form with validation errors.
+							form.querySelector('[name=name]')!.value = body.name ?? '';
+							form.querySelector('[name=description]')!.value = body.description ?? '';
+							form.querySelector('[name=link]')!.value = body.link ?? '';
+							form.querySelector('[name=project_type]')!.value = body.project_type ?? 'construct3';
+							projectType = body.project_type ?? 'construct3';
+							let errorEl = form.querySelector('.error-display');
+							if (!errorEl) {
+								errorEl = document.createElement('div');
+								errorEl.className = 'alert alert-error error-display';
+								form.insertBefore(errorEl, form.querySelector('.two-up'));
+							}
+							errorEl.textContent = body.error;
+						}
+					} catch {
+						reject(new Error(`Upload failed (${xhr.status})`));
+					}
+				} else {
+					location.reload();
+				}
+			};
+
+			xhr.onerror = () => {
+				gameUploadProgress = 0;
+				submitting = false;
+				reject(new Error('Network error.'));
+			};
+
+			submitting = true;
+			xhr.send(formData);
+		});
+	}
 
 	function confirmDelete(event: SubmitEvent) {
 		if (!confirm('Delete this project? This cannot be undone.')) {
@@ -39,16 +111,11 @@
 	{/if}
 
 	<form
+		id="edit-form"
 		class="card card-pad"
 		method="POST"
 		enctype="multipart/form-data"
-		use:enhance={() => {
-			submitting = true;
-			return async ({ update }) => {
-				await update();
-				submitting = false;
-			};
-		}}
+		onsubmit={handleSubmit}
 	>
 		<div class="field">
 			<label for="name">Project name</label>
@@ -112,6 +179,12 @@
 						? 'Upload a new .zip to replace the hosted game.'
 						: 'Zip the contents of the Construct 3 HTML5 export (with index.html at the top level) and upload it here.'}
 				</span>
+				{#if gameUploadProgress > 0 && gameUploadProgress < 100}
+					<div class="progress-bar">
+						<div class="progress-fill" style="width: {gameUploadProgress}%"></div>
+						<span class="progress-label">{gameUploadProgress}%</span>
+					</div>
+				{/if}
 			</div>
 		{/if}
 
@@ -151,7 +224,7 @@
 			<a class="btn btn-ghost" href={`/projects/${project.id}`}>Cancel</a>
 			<button class="btn" type="submit" disabled={submitting} aria-busy={submitting}>
 				{#if submitting}<span class="spinner" aria-hidden="true"></span>{/if}
-				{submitting ? 'Saving…' : 'Save changes'}
+				{submitting ? 'Uploading…' : 'Save changes'}
 			</button>
 		</div>
 	</form>
@@ -263,5 +336,31 @@
 	.danger-zone p {
 		margin: 0.25rem 0 0;
 		font-size: 0.88rem;
+	}
+
+	/* ---------------------------------------------------------------
+	   Upload progress bar
+	--------------------------------------------------------------- */
+	.progress-bar {
+		position: relative;
+		height: 8px;
+		background: var(--border);
+		border-radius: var(--radius-sm);
+		overflow: hidden;
+		margin-top: 0.75rem;
+	}
+
+	.progress-fill {
+		height: 100%;
+		background: var(--primary-deep);
+		transition: width 0.25s ease;
+	}
+
+	.progress-label {
+		position: absolute;
+		inset-inline-end: 0.5rem;
+		top: -1.25rem;
+		font-size: 0.8rem;
+		color: var(--text-muted);
 	}
 </style>
