@@ -113,7 +113,7 @@ export async function deleteFileByUrl(supabase: SupabaseClient, publicUrl: strin
 --------------------------------------------------------------- */
 
 /** Upper bound on an uploaded export before extraction. */
-export const MAX_GAME_ZIP_BYTES = 150 * 1024 * 1024;
+export const MAX_GAME_ZIP_BYTES = 10 * 1024 * 1024;
 /** Guard rails so a crafted archive can't exhaust the bucket. */
 const MAX_GAME_FILES = 4000;
 const MAX_GAME_TOTAL_BYTES = 300 * 1024 * 1024;
